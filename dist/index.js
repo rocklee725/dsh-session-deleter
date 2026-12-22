@@ -7,19 +7,43 @@ import { DshSessionManager, resolveDshHome, validateSessionId, } from './session
 import { SessionDeleterServer } from './server.js';
 export const name = 'dsh-session-deleter';
 export function apply(ctx, config = {}) {
-    const workspaceRegistry = (typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : ctx.workspaceRegistry);
+    const initialRegistry = (typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : ctx.workspaceRegistry);
     const manager = new DshSessionManager({
         dshHome: config.dshHome,
-        workspaceRegistry,
+        workspaceRegistry: initialRegistry,
     });
     const server = new SessionDeleterServer(manager);
     ctx.effect(() => {
+        let injectedDispose;
+        if (!initialRegistry && typeof ctx.inject === 'function') {
+            const d = ctx.inject(['workspaceRegistry'], (wctx) => {
+                const reg = (typeof wctx.get === 'function' ? wctx.get('workspaceRegistry') : wctx.workspaceRegistry);
+                if (reg)
+                    manager.setWorkspaceRegistry(reg);
+                return () => {
+                    manager.setWorkspaceRegistry(undefined);
+                };
+            });
+            if (typeof d === 'function') {
+                injectedDispose = d;
+            }
+        }
         if (config.autoStart !== false) {
             server.start(config.port ?? 4319).catch((err) => {
                 console.warn('[dsh-session-deleter] 本地清理服务启动失败:', err instanceof Error ? err.message : err);
             });
         }
-        return () => server.stop();
+        return () => {
+            if (injectedDispose) {
+                try {
+                    injectedDispose();
+                }
+                catch {
+                    // 忽略可选注入卸载异常
+                }
+            }
+            return server.stop();
+        };
     }, 'dsh-session-deleter:http-server');
 }
 export { DshSessionManager, SessionDeleterServer, resolveDshHome, validateSessionId, };

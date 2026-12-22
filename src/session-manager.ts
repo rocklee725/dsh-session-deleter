@@ -270,7 +270,7 @@ export class DshSessionManager {
   readonly dshHome: string;
   private readonly sessionsDir: string;
   private readonly projCacheDir: string;
-  private readonly workspaceRegistry?: WorkspaceRegistryLike;
+  private workspaceRegistry?: WorkspaceRegistryLike;
 
   constructor(
     opts: {
@@ -282,6 +282,10 @@ export class DshSessionManager {
     this.sessionsDir = nodePath.join(this.dshHome, 'sessions');
     this.projCacheDir = nodePath.join(this.dshHome, 'storages', 'session_projcache', 'sessions');
     this.workspaceRegistry = opts.workspaceRegistry;
+  }
+
+  setWorkspaceRegistry(reg?: WorkspaceRegistryLike): void {
+    this.workspaceRegistry = reg;
   }
 
   private collectSessionPaths(): Map<string, string[]> {

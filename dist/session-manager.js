@@ -193,6 +193,9 @@ export class DshSessionManager {
         this.projCacheDir = nodePath.join(this.dshHome, 'storages', 'session_projcache', 'sessions');
         this.workspaceRegistry = opts.workspaceRegistry;
     }
+    setWorkspaceRegistry(reg) {
+        this.workspaceRegistry = reg;
+    }
     collectSessionPaths() {
         const found = new Map();
         const addPath = (sessionId, fullPath) => {

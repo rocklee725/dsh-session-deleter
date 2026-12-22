@@ -296,11 +296,28 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
     };
     expect(after.summary.totalCount).toBe(0);
 
-    // 验证 apply(ctx) effect 卸载
+    // 验证 apply(ctx) effect 卸载与延迟注入 workspaceRegistry
     const cleanups: Array<() => void | Promise<void>> = [];
+    const injectDeps: string[][] = [];
+    let delayedBound = false;
     apply(
       {
         get: () => undefined,
+        inject: (deps, cb) => {
+          injectDeps.push(deps);
+          const unbind = cb({
+            get: (k) =>
+              k === 'workspaceRegistry'
+                ? {
+                    archiveSession: async () => {
+                      delayedBound = true;
+                    },
+                  }
+                : undefined,
+            effect: () => {},
+          });
+          return unbind;
+        },
         effect: (cb) => {
           const d = cb();
           if (typeof d === 'function') cleanups.push(d);
@@ -308,17 +325,20 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
       },
       { autoStart: false, dshHome }
     );
+    expect(injectDeps).toContainEqual(['workspaceRegistry']);
     expect(cleanups.length).toBe(1);
+    expect(delayedBound).toBe(false);
     await cleanups[0]!();
   });
 
-  it('6. client.js 在 VM 沙箱正确注册 5 处扩展点且右键菜单含 danger=true 与 order=700', () => {
+  it('6. client.js 在 VM 沙箱正确注册 5 处扩展点、延迟绑定服务并按序执行 archive → delete → refresh', async () => {
     const repoRoot = nodePath.resolve(import.meta.dirname, '..');
     const clientCode = fs.readFileSync(nodePath.join(repoRoot, 'client.js'), 'utf8');
 
     let loadedEntry: { id: string; factory: (req: (id: string) => unknown) => any } | undefined;
     const registeredSlots: Array<Record<string, any>> = [];
     const registeredMenus: Array<Record<string, any>> = [];
+    const callOrder: string[] = [];
 
     const mockReact = {
       createElement: () => null,
@@ -341,7 +361,15 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
       notify: () => {},
     };
     const mockWorkspaces = {
-      archiveSession: async () => ({ ok: true }),
+      archiveSession: async (id: string, opts?: { stopActivity?: boolean }) => {
+        callOrder.push(`archive:${id}:${Boolean(opts?.stopActivity)}`);
+        return { ok: true };
+      },
+    };
+    const mockSessions = {
+      refresh: async () => {
+        callOrder.push('sessions.refresh');
+      },
     };
 
     const sandbox = {
@@ -357,7 +385,25 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
         createElement: () => ({ id: '', textContent: '' }),
         head: { appendChild: () => {} },
       },
-      fetch: async () => ({ ok: true, json: async () => ({}) }),
+      fetch: async (url: string) => {
+        if (url.endsWith('/api/sessions/delete')) {
+          callOrder.push('fetch:delete');
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, freedBytes: 1024 }),
+          };
+        }
+        if (url.endsWith('/api/sessions/delete-archived')) {
+          callOrder.push('fetch:delete-archived');
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, deletedCount: 2, failedCount: 0, freedBytes: 2048 }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      },
       console,
       setTimeout,
       clearTimeout,
@@ -372,12 +418,19 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
     });
     expect(mod.inject).toEqual(['slots']);
 
+    // 仅直接提供 slots，其他 3 个服务均模拟通过 ctx.inject 延迟就绪
     mod.apply({
-      get: (k: string) => {
-        if (k === 'slots') return mockSlots;
-        if (k === 'contextMenus') return mockContextMenus;
-        if (k === 'workspaces') return mockWorkspaces;
-        return undefined;
+      get: (k: string) => (k === 'slots' ? mockSlots : undefined),
+      inject: (deps: string[], cb: (subCtx: { get: (k: string) => unknown }) => unknown) => {
+        const dep = deps[0];
+        cb({
+          get: (k: string) => {
+            if (k === 'contextMenus' && dep === 'contextMenus') return mockContextMenus;
+            if (k === 'workspaces' && dep === 'workspaces') return mockWorkspaces;
+            if (k === 'sessions' && dep === 'sessions') return mockSessions;
+            return undefined;
+          },
+        });
       },
       effect: (cb: () => unknown) => cb(),
     });
@@ -399,6 +452,20 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
     expect(items[0].label).toBe('彻底删除会话');
     expect(items[0].danger).toBe(true);
     expect(items[0].afterContent).toBe(true);
+
+    await mod.executeDeleteSingle('session-abc', '测试对话');
+    expect(callOrder).toEqual([
+      'archive:session-abc:true',
+      'fetch:delete',
+      'sessions.refresh',
+    ]);
+
+    callOrder.length = 0;
+    await mod.executeDeleteArchived();
+    expect(callOrder).toEqual([
+      'fetch:delete-archived',
+      'sessions.refresh',
+    ]);
   });
 
   it('7. package.json、cordis.patch.yml 与 index.json 严格符合 DSH 官方规范', () => {

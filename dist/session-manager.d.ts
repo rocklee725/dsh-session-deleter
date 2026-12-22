@@ -57,11 +57,12 @@ export declare class DshSessionManager {
     readonly dshHome: string;
     private readonly sessionsDir;
     private readonly projCacheDir;
-    private readonly workspaceRegistry?;
+    private workspaceRegistry?;
     constructor(opts?: {
         dshHome?: string;
         workspaceRegistry?: WorkspaceRegistryLike;
     });
+    setWorkspaceRegistry(reg?: WorkspaceRegistryLike): void;
     private collectSessionPaths;
     listSessions(): SessionListResult;
     deleteSession(rawSessionId: string, opts?: {

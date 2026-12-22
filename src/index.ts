@@ -27,6 +27,7 @@ export interface SessionDeleterPluginConfig {
 
 export interface CordisLikeContext {
   get?(key: string): unknown;
+  inject?(deps: string[], callback: (childCtx: CordisLikeContext) => unknown): unknown;
   effect(callback: () => (() => void | Promise<void>) | void, label?: string): unknown;
   [key: string]: unknown;
 }
@@ -35,17 +36,33 @@ export function apply(
   ctx: CordisLikeContext,
   config: SessionDeleterPluginConfig = {}
 ): void {
-  const workspaceRegistry = (
+  const initialRegistry = (
     typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : ctx.workspaceRegistry
   ) as WorkspaceRegistryLike | undefined;
 
   const manager = new DshSessionManager({
     dshHome: config.dshHome,
-    workspaceRegistry,
+    workspaceRegistry: initialRegistry,
   });
   const server = new SessionDeleterServer(manager);
 
   ctx.effect(() => {
+    let injectedDispose: (() => void) | undefined;
+    if (!initialRegistry && typeof ctx.inject === 'function') {
+      const d = ctx.inject(['workspaceRegistry'], (wctx) => {
+        const reg = (
+          typeof wctx.get === 'function' ? wctx.get('workspaceRegistry') : wctx.workspaceRegistry
+        ) as WorkspaceRegistryLike | undefined;
+        if (reg) manager.setWorkspaceRegistry(reg);
+        return () => {
+          manager.setWorkspaceRegistry(undefined);
+        };
+      });
+      if (typeof d === 'function') {
+        injectedDispose = d as () => void;
+      }
+    }
+
     if (config.autoStart !== false) {
       server.start(config.port ?? 4319).catch((err) => {
         console.warn(
@@ -54,7 +71,16 @@ export function apply(
         );
       });
     }
-    return () => server.stop();
+    return () => {
+      if (injectedDispose) {
+        try {
+          injectedDispose();
+        } catch {
+          // 忽略可选注入卸载异常
+        }
+      }
+      return server.stop();
+    };
   }, 'dsh-session-deleter:http-server');
 }
 

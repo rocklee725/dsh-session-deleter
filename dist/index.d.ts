@@ -13,6 +13,7 @@ export interface SessionDeleterPluginConfig {
 }
 export interface CordisLikeContext {
     get?(key: string): unknown;
+    inject?(deps: string[], callback: (childCtx: CordisLikeContext) => unknown): unknown;
     effect(callback: () => (() => void | Promise<void>) | void, label?: string): unknown;
     [key: string]: unknown;
 }

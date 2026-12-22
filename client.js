@@ -108,6 +108,37 @@ window.__ModuleLoader__.load({
     var confirmListeners = [];
     var refreshListeners = [];
     var hostContext = null;
+    var contextMenusSvc = null;
+    var workspacesSvc = null;
+    var sessionsSvc = null;
+
+    function bindOptional(ctx, serviceName, onReady) {
+      var direct = ctx && typeof ctx.get === "function" ? ctx.get(serviceName) : null;
+      if (direct) {
+        var directCleanup = onReady(direct);
+        if (typeof ctx.effect === "function" && typeof directCleanup === "function") {
+          ctx.effect(function () { return directCleanup; }, "dsh-session-deleter:" + serviceName);
+        }
+        return;
+      }
+      if (ctx && typeof ctx.inject === "function") {
+        ctx.inject([serviceName], function (subCtx) {
+          var svc = subCtx && typeof subCtx.get === "function" ? subCtx.get(serviceName) : null;
+          if (!svc) return;
+          return onReady(svc);
+        });
+      }
+    }
+
+    function refreshHostSessions() {
+      try {
+        var sess = sessionsSvc || (hostContext && typeof hostContext.get === "function" ? hostContext.get("sessions") : null);
+        if (sess && typeof sess.refresh === "function") {
+          return Promise.resolve(sess.refresh()).catch(function () {});
+        }
+      } catch (_err) {}
+      return Promise.resolve();
+    }
 
     function emitConfirm(next) {
       currentConfirm = next;
@@ -154,7 +185,7 @@ window.__ModuleLoader__.load({
 
     function notifyHost(text, success) {
       try {
-        var cm = hostContext && typeof hostContext.get === "function" ? hostContext.get("contextMenus") : null;
+        var cm = contextMenusSvc || (hostContext && typeof hostContext.get === "function" ? hostContext.get("contextMenus") : null);
         if (cm && typeof cm.notify === "function") {
           cm.notify(text, Boolean(success));
         }
@@ -164,7 +195,7 @@ window.__ModuleLoader__.load({
     function executeDeleteSingle(sessionId, title) {
       var archivePromise = Promise.resolve();
       try {
-        var ws = hostContext && typeof hostContext.get === "function" ? hostContext.get("workspaces") : null;
+        var ws = workspacesSvc || (hostContext && typeof hostContext.get === "function" ? hostContext.get("workspaces") : null);
         if (ws && typeof ws.archiveSession === "function") {
           archivePromise = Promise.resolve(
             ws.archiveSession(sessionId, { stopActivity: true })
@@ -185,9 +216,11 @@ window.__ModuleLoader__.load({
           if (!res.ok || data.ok === false) {
             throw new Error(data.error || data.message || ("HTTP " + res.status));
           }
-          notifyHost("已彻底删除会话「" + (title || sessionId) + "」（释放 " + formatBytes(data.freedBytes) + "）", true);
-          emitRefresh();
-          return data;
+          return refreshHostSessions().then(function () {
+            notifyHost("已彻底删除会话「" + (title || sessionId) + "」（释放 " + formatBytes(data.freedBytes) + "）", true);
+            emitRefresh();
+            return data;
+          });
         });
       }).catch(function (err) {
         var msg = "删除会话失败：" + (err && err.message ? err.message : String(err));
@@ -204,13 +237,15 @@ window.__ModuleLoader__.load({
           if (!res.ok) {
             throw new Error(data.error || ("HTTP " + res.status));
           }
-          var text = "已清空 " + data.deletedCount + " 个已归档会话（释放 " + formatBytes(data.freedBytes) + "）";
-          if (data.failedCount > 0) {
-            text += "，另有 " + data.failedCount + " 个删除失败";
-          }
-          notifyHost(text, data.failedCount === 0);
-          emitRefresh();
-          return data;
+          return refreshHostSessions().then(function () {
+            var text = "已清空 " + data.deletedCount + " 个已归档会话（释放 " + formatBytes(data.freedBytes) + "）";
+            if (data.failedCount > 0) {
+              text += "，另有 " + data.failedCount + " 个删除失败";
+            }
+            notifyHost(text, data.failedCount === 0);
+            emitRefresh();
+            return data;
+          });
         });
       }).catch(function (err) {
         var msg = "清空已归档会话失败：" + (err && err.message ? err.message : String(err));
@@ -622,48 +657,58 @@ window.__ModuleLoader__.load({
         );
       });
 
-      // 5. 动态注册会话右键菜单 / 「...」操作菜单项（不写入强制 inject，确保低版本或沙箱不挂起）
-      var registerMenu = function (cm) {
-        if (!cm || typeof cm.register !== "function") return null;
-        return cm.register({
-          id: "dsh-session-deleter.delete",
-          target: "session",
-          order: 700,
-          resolve: function (target) {
-            return [
-              {
-                id: "delete-session",
-                label: "彻底删除会话",
-                danger: true,
-                afterContent: true,
-                icon: { key: "dsh-session-deleter.trash" },
-                run: function () {
-                  requestDeleteSingle(target.sessionId, target.displayTitle);
-                },
-              },
-            ];
-          },
-        });
-      };
+      // 5. 动态绑定可选服务（不写入强制 inject，确保低版本或沙箱不挂起）
+      bindOptional(ctx, "workspaces", function (ws) {
+        workspacesSvc = ws;
+        return function () {
+          if (workspacesSvc === ws) workspacesSvc = null;
+        };
+      });
 
-      var directCm = typeof ctx.get === "function" ? ctx.get("contextMenus") : null;
-      if (directCm) {
-        var menuDispose = registerMenu(directCm);
-        if (typeof ctx.effect === "function" && typeof menuDispose === "function") {
-          ctx.effect(function () { return menuDispose; }, "dsh-session-deleter:context-menu");
-        }
-      } else if (typeof ctx.inject === "function") {
-        ctx.inject(["contextMenus"], function (mctx) {
-          var cm = typeof mctx.get === "function" ? mctx.get("contextMenus") : null;
-          return registerMenu(cm);
-        });
-      }
+      bindOptional(ctx, "sessions", function (sess) {
+        sessionsSvc = sess;
+        return function () {
+          if (sessionsSvc === sess) sessionsSvc = null;
+        };
+      });
+
+      bindOptional(ctx, "contextMenus", function (cm) {
+        contextMenusSvc = cm;
+        var disposeMenu =
+          cm && typeof cm.register === "function"
+            ? cm.register({
+                id: "dsh-session-deleter.delete",
+                target: "session",
+                order: 700,
+                resolve: function (target) {
+                  return [
+                    {
+                      id: "delete-session",
+                      label: "彻底删除会话",
+                      danger: true,
+                      afterContent: true,
+                      icon: { key: "dsh-session-deleter.trash" },
+                      run: function () {
+                        requestDeleteSingle(target.sessionId, target.displayTitle);
+                      },
+                    },
+                  ];
+                },
+              })
+            : null;
+        return function () {
+          if (contextMenusSvc === cm) contextMenusSvc = null;
+          if (typeof disposeMenu === "function") disposeMenu();
+        };
+      });
     }
 
     exports.TrashIcon = TrashIcon;
     exports.DeleterNavIcon = DeleterNavIcon;
     exports.ConfirmOverlay = ConfirmOverlay;
     exports.CleanupWorkbench = CleanupWorkbench;
+    exports.executeDeleteSingle = executeDeleteSingle;
+    exports.executeDeleteArchived = executeDeleteArchived;
     exports.inject = inject;
     exports.apply = apply;
     return module.exports;
