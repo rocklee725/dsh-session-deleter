@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "title": {
+    "en": "DSH Session Deleter Index",
+    "zh": "DSH 会话删除助手插件源"
+  },
+  "description": {
+    "en": "Standalone DeepSeek Harness plugin for permanent session deletion from context menus and bulk archived cleanup.",
+    "zh": "独立 DSH 插件：为会话右键菜单增加「彻底删除会话」，并提供已归档会话一键清空工作台。"
+  },
+  "metadata": {
+    "categories": {
+      "utilities": {
+        "title": {
+          "en": "Utilities",
+          "zh": "实用工具"
+        }
+      }
+    },
+    "labels": {
+      "session-cleanup": {
+        "title": {
+          "en": "Session Cleanup",
+          "zh": "会话清理"
+        }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-session-deleter",
+      "title": {
+        "en": "Session Deleter",
+        "zh": "会话删除助手"
+      },
+      "description": {
+        "en": "Adds a permanent Delete Session action to native session context menus with confirmation, plus a sidebar cleanup workbench for bulk deleting archived sessions.",
+        "zh": "给左侧栏会话右键/「...」菜单加上红色「彻底删除会话」（带二次确认、自动停任务并实时移除），附带「会话清理」工作台支持一键清空全部已归档会话。"
+      },
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgZmlsbD0ibm9uZSI+CiAgPHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9IiMxMzE0MTgiLz4KICA8cmVjdCB4PSI0IiB5PSI0IiB3aWR0aD0iNTYiIGhlaWdodD0iNTYiIHJ4PSIxMyIgc3Ryb2tlPSJyZ2JhKDI1NSwyNTUsMjU1LDAuMTIpIiBzdHJva2Utd2lkdGg9IjEuNSIvPgogIDxwYXRoIGQ9Ik0xOCAyMmgyOCIgc3Ryb2tlPSIjZWY0NDQ0IiBzdHJva2Utd2lkdGg9IjMuNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPHBhdGggZD0iTTI1IDIydi00aDE0djQiIHN0cm9rZT0iI2VmNDQ0NCIgc3Ryb2tlLXdpZHRoPSIzIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KICA8cGF0aCBkPSJNMjIgMjJsMiAyNGgxNmwyLTI0IiBzdHJva2U9IiNmM2Y0ZjYiIHN0cm9rZS13aWR0aD0iMyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPHBhdGggZD0iTTI5IDMwdjEwTTM1IDMwdjEwIiBzdHJva2U9IiM5Y2EzYWYiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KPC9zdmc+",
+      "author": "rocklee725",
+      "homepage": "https://github.com/rocklee725/dsh-session-deleter",
+      "repository": {
+        "url": "https://github.com/rocklee725/dsh-session-deleter"
+      },
+      "metadata": {
+        "category": "utilities",
+        "labels": [
+          "session-cleanup"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1797940461,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/rocklee725/dsh-session-deleter",
+            "commit": "ce980cd654cca3697027d7d4de87b5a69f5d25e8"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.1"
+          }
+        }
+      ]
+    }
+  ]
+}
