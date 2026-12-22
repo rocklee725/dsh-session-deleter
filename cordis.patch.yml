@@ -1,0 +1,6 @@
+- insert:
+    - id: dsh-session-deleter
+      name: dsh-session-deleter
+      config:
+        autoStart: true
+        port: 4319
