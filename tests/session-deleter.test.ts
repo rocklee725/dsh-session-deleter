@@ -339,6 +339,8 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
     let loadedEntry: { id: string; factory: (req: (id: string) => unknown) => any } | undefined;
     const registeredSlots: Array<Record<string, any>> = [];
     const registeredMenus: Array<Record<string, any>> = [];
+    const activeMenuKeys = new Set<string>();
+    const effectCleanups: Array<() => void> = [];
     const callOrder: string[] = [];
 
     const mockReact = {
@@ -356,8 +358,15 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
     };
     const mockContextMenus = {
       register: (entry: Record<string, any>) => {
+        const key = `${entry.target}/${entry.id}`;
+        if (activeMenuKeys.has(key)) {
+          throw new Error(`Duplicate menu contribution: ${key}`);
+        }
+        activeMenuKeys.add(key);
         registeredMenus.push(entry);
-        return () => {};
+        return () => {
+          activeMenuKeys.delete(key);
+        };
       },
       notify: () => {},
     };
@@ -435,10 +444,10 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
     });
     expect(mod.inject).toEqual(['slots']);
 
-    // 仅直接提供 slots，其他 3 个服务均模拟通过 ctx.inject 延迟就绪
-    mod.apply({
+    // 仅直接提供 slots，其他 3 个服务均模拟通过 ctx.inject 延迟就绪，并收集 subCtx.effect 清理函数
+    const fakeAppCtx = {
       get: (k: string) => (k === 'slots' ? mockSlots : undefined),
-      inject: (deps: string[], cb: (subCtx: { get: (k: string) => unknown }) => unknown) => {
+      inject: (deps: string[], cb: (subCtx: { get: (k: string) => unknown; effect: (fn: () => unknown) => void }) => unknown) => {
         const dep = deps[0];
         cb({
           get: (k: string) => {
@@ -447,10 +456,18 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
             if (k === 'sessions' && dep === 'sessions') return mockSessions;
             return undefined;
           },
+          effect: (fn: () => unknown) => {
+            const d = fn();
+            if (typeof d === 'function') effectCleanups.push(d as () => void);
+          },
         });
       },
-      effect: (cb: () => unknown) => cb(),
-    });
+      effect: (cb: () => unknown) => {
+        const d = cb();
+        if (typeof d === 'function') effectCleanups.push(d as () => void);
+      },
+    };
+    mod.apply(fakeAppCtx);
 
     expect(registeredSlots.some((s) => s.name === 'contextMenu.icon' && s.key === 'dsh-session-deleter.trash')).toBe(true);
     expect(registeredSlots.some((s) => s.name === 'shell.overlay' && s.id === 'dsh-session-deleter-confirm')).toBe(true);
@@ -488,6 +505,18 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
     expect(hiddenStyle?.textContent).toContain('[data-row-key="session:session-x"]{display:none!important;}');
     expect(hiddenStyle?.textContent).toContain('[data-row-key="session:session-y"]{display:none!important;}');
     expect(mod.getHiddenSessionIds().sort()).toEqual(['session-abc', 'session-x', 'session-y']);
+
+    // 回归验证 1：通过 subCtx.effect 正常卸载后可无缝重新挂载
+    while (effectCleanups.length > 0) {
+      effectCleanups.pop()!();
+    }
+    expect(activeMenuKeys.size).toBe(0);
+    mod.apply(fakeAppCtx);
+    expect(activeMenuKeys.has('session/dsh-session-deleter.delete')).toBe(true);
+
+    // 回归验证 2：即便模拟老版本遗留未卸载直接热重载，也不抛 Duplicate menu contribution
+    expect(() => mod.apply(fakeAppCtx)).not.toThrow();
+    expect(activeMenuKeys.has('session/dsh-session-deleter.delete')).toBe(true);
   });
 
   it('7. package.json、cordis.patch.yml 与 index.json 严格符合 DSH 官方规范', () => {

@@ -192,20 +192,33 @@ window.__ModuleLoader__.load({
     var sessionsSvc = null;
 
     function bindOptional(ctx, serviceName, onReady) {
+      var mountOn = function (targetCtx, svc) {
+        if (!svc) return;
+        if (targetCtx && typeof targetCtx.effect === "function") {
+          targetCtx.effect(function () {
+            return onReady(svc);
+          }, "dsh-session-deleter:" + serviceName);
+          return;
+        }
+        var fallbackCleanup = onReady(svc);
+        if (ctx && typeof ctx.effect === "function" && typeof fallbackCleanup === "function") {
+          ctx.effect(function () { return fallbackCleanup; }, "dsh-session-deleter:" + serviceName);
+        }
+      };
+
       var direct = ctx && typeof ctx.get === "function" ? ctx.get(serviceName) : null;
       if (direct) {
-        var directCleanup = onReady(direct);
-        if (typeof ctx.effect === "function" && typeof directCleanup === "function") {
-          ctx.effect(function () { return directCleanup; }, "dsh-session-deleter:" + serviceName);
-        }
+        mountOn(ctx, direct);
         return;
       }
       if (ctx && typeof ctx.inject === "function") {
-        ctx.inject([serviceName], function (subCtx) {
+        var fiberDispose = ctx.inject([serviceName], function (subCtx) {
           var svc = subCtx && typeof subCtx.get === "function" ? subCtx.get(serviceName) : null;
-          if (!svc) return;
-          return onReady(svc);
+          mountOn(subCtx, svc);
         });
+        if (ctx && typeof ctx.effect === "function" && typeof fiberDispose === "function") {
+          ctx.effect(function () { return fiberDispose; }, "dsh-session-deleter:inject:" + serviceName);
+        }
       }
     }
 
@@ -766,32 +779,56 @@ window.__ModuleLoader__.load({
 
       bindOptional(ctx, "contextMenus", function (cm) {
         contextMenusSvc = cm;
-        var disposeMenu =
-          cm && typeof cm.register === "function"
-            ? cm.register({
-                id: "dsh-session-deleter.delete",
-                target: "session",
-                order: 700,
-                resolve: function (target) {
-                  return [
-                    {
-                      id: "delete-session",
-                      label: "彻底删除会话",
-                      danger: true,
-                      afterContent: true,
-                      icon: { key: "dsh-session-deleter.trash" },
-                      run: function () {
-                        requestDeleteSingle(target.sessionId, target.displayTitle);
-                      },
+        if (typeof window !== "undefined" && typeof window.__DSH_SESSION_DELETER_DISPOSE_MENU__ === "function") {
+          try {
+            window.__DSH_SESSION_DELETER_DISPOSE_MENU__();
+          } catch (_err) {}
+          window.__DSH_SESSION_DELETER_DISPOSE_MENU__ = null;
+        }
+        var disposeMenu = null;
+        if (cm && typeof cm.register === "function") {
+          try {
+            disposeMenu = cm.register({
+              id: "dsh-session-deleter.delete",
+              target: "session",
+              order: 700,
+              resolve: function (target) {
+                return [
+                  {
+                    id: "delete-session",
+                    label: "彻底删除会话",
+                    danger: true,
+                    afterContent: true,
+                    icon: { key: "dsh-session-deleter.trash" },
+                    run: function () {
+                      requestDeleteSingle(target.sessionId, target.displayTitle);
                     },
-                  ];
-                },
-              })
-            : null;
-        return function () {
+                  },
+                ];
+              },
+            });
+          } catch (regErr) {
+            var msg = regErr && regErr.message ? regErr.message : String(regErr);
+            if (msg.indexOf("Duplicate menu contribution") === -1) {
+              throw regErr;
+            }
+          }
+        }
+        var cleanup = function () {
           if (contextMenusSvc === cm) contextMenusSvc = null;
-          if (typeof disposeMenu === "function") disposeMenu();
+          if (typeof window !== "undefined" && window.__DSH_SESSION_DELETER_DISPOSE_MENU__ === cleanup) {
+            window.__DSH_SESSION_DELETER_DISPOSE_MENU__ = null;
+          }
+          if (typeof disposeMenu === "function") {
+            var fn = disposeMenu;
+            disposeMenu = null;
+            fn();
+          }
         };
+        if (typeof window !== "undefined" && typeof disposeMenu === "function") {
+          window.__DSH_SESSION_DELETER_DISPOSE_MENU__ = cleanup;
+        }
+        return cleanup;
       });
     }
 

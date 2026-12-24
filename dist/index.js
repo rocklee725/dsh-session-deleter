@@ -18,11 +18,19 @@ export function apply(ctx, config = {}) {
         if (!initialRegistry && typeof ctx.inject === 'function') {
             const d = ctx.inject(['workspaceRegistry'], (wctx) => {
                 const reg = (typeof wctx.get === 'function' ? wctx.get('workspaceRegistry') : wctx.workspaceRegistry);
-                if (reg)
+                if (!reg)
+                    return;
+                const bind = () => {
                     manager.setWorkspaceRegistry(reg);
-                return () => {
-                    manager.setWorkspaceRegistry(undefined);
+                    return () => {
+                        manager.setWorkspaceRegistry(undefined);
+                    };
                 };
+                if (typeof wctx.effect === 'function') {
+                    wctx.effect(bind, 'dsh-session-deleter:workspaceRegistry');
+                    return;
+                }
+                return bind();
             });
             if (typeof d === 'function') {
                 injectedDispose = d;

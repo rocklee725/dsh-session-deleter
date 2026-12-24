@@ -53,10 +53,18 @@ export function apply(
         const reg = (
           typeof wctx.get === 'function' ? wctx.get('workspaceRegistry') : wctx.workspaceRegistry
         ) as WorkspaceRegistryLike | undefined;
-        if (reg) manager.setWorkspaceRegistry(reg);
-        return () => {
-          manager.setWorkspaceRegistry(undefined);
+        if (!reg) return;
+        const bind = () => {
+          manager.setWorkspaceRegistry(reg);
+          return () => {
+            manager.setWorkspaceRegistry(undefined);
+          };
         };
+        if (typeof wctx.effect === 'function') {
+          wctx.effect(bind, 'dsh-session-deleter:workspaceRegistry');
+          return;
+        }
+        return bind();
       });
       if (typeof d === 'function') {
         injectedDispose = d as () => void;
