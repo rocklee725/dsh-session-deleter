@@ -72,7 +72,7 @@ export class SessionDeleterServer {
                 this.sendJson(res, 200, {
                     ok: true,
                     plugin: 'dsh-session-deleter',
-                    version: '0.1.1',
+                    version: '0.1.2',
                 });
                 return;
             }

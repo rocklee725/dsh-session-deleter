@@ -380,12 +380,14 @@ export class DshSessionManager {
         const { sessions } = this.listSessions();
         const targets = sessions.filter((s) => s.archived);
         let deletedCount = 0;
+        const deletedSessionIds = [];
         let freedBytes = 0;
         const failed = [];
         for (const item of targets) {
             try {
                 const res = await this.deleteSession(item.sessionId, { skipHostArchive: true });
                 deletedCount += 1;
+                deletedSessionIds.push(item.sessionId);
                 freedBytes += res.freedBytes;
             }
             catch (err) {
@@ -398,6 +400,7 @@ export class DshSessionManager {
         return {
             ok: failed.length === 0,
             deletedCount,
+            deletedSessionIds,
             failedCount: failed.length,
             freedBytes,
             failed,

@@ -20,6 +20,85 @@ window.__ModuleLoader__.load({
 
     var API_BASE = "http://127.0.0.1:4319";
     var STYLE_ID = "dsh-session-deleter-styles";
+    var HIDDEN_STYLE_ID = "dsh-session-deleter-hidden-rows";
+    var HIDDEN_STORAGE_KEY = "dsh-session-deleter:hidden-ids";
+    var hiddenSessionIds = {};
+
+    function escapeAttrValue(str) {
+      return String(str || "").replace(/\\/g, "\\\\").replace(/"/g, "\\\"");
+    }
+
+    function loadHiddenSessionIds() {
+      try {
+        if (typeof sessionStorage === "undefined") return;
+        var raw = sessionStorage.getItem(HIDDEN_STORAGE_KEY);
+        if (!raw) return;
+        var arr = JSON.parse(raw);
+        if (!Array.isArray(arr)) return;
+        for (var i = 0; i < arr.length; i++) {
+          if (typeof arr[i] === "string" && arr[i]) {
+            hiddenSessionIds[arr[i]] = true;
+          }
+        }
+      } catch (_err) {}
+    }
+
+    function saveHiddenSessionIds() {
+      try {
+        if (typeof sessionStorage === "undefined") return;
+        sessionStorage.setItem(HIDDEN_STORAGE_KEY, JSON.stringify(Object.keys(hiddenSessionIds)));
+      } catch (_err) {}
+    }
+
+    function getHiddenSessionIds() {
+      return Object.keys(hiddenSessionIds);
+    }
+
+    function syncHiddenRowsStyle() {
+      if (typeof document === "undefined") return;
+      var ids = Object.keys(hiddenSessionIds);
+      var style = document.getElementById(HIDDEN_STYLE_ID);
+      if (ids.length === 0) {
+        if (style) style.textContent = "";
+        return;
+      }
+      if (!style) {
+        style = document.createElement("style");
+        style.id = HIDDEN_STYLE_ID;
+        document.head.appendChild(style);
+      }
+      var rules = [];
+      for (var i = 0; i < ids.length; i++) {
+        rules.push('[data-row-key="session:' + escapeAttrValue(ids[i]) + '"]{display:none!important;}');
+      }
+      style.textContent = rules.join("\n");
+    }
+
+    function removeHiddenRowsStyle() {
+      if (typeof document === "undefined") return;
+      var style = document.getElementById(HIDDEN_STYLE_ID);
+      if (style && style.parentNode && typeof style.parentNode.removeChild === "function") {
+        style.parentNode.removeChild(style);
+      } else if (style) {
+        style.textContent = "";
+      }
+    }
+
+    function markSessionHidden(sessionIds) {
+      var list = Array.isArray(sessionIds) ? sessionIds : [sessionIds];
+      var changed = false;
+      for (var i = 0; i < list.length; i++) {
+        var id = typeof list[i] === "string" ? list[i].trim() : "";
+        if (id && !hiddenSessionIds[id]) {
+          hiddenSessionIds[id] = true;
+          changed = true;
+        }
+      }
+      if (changed) {
+        saveHiddenSessionIds();
+        syncHiddenRowsStyle();
+      }
+    }
 
     var SCOPED_CSS = [
       ".dsd-root{--dsd-bg:#0d0e11;--dsd-surface:#131418;--dsd-card:#181a20;--dsd-line:rgba(255,255,255,.08);--dsd-line-strong:rgba(255,255,255,.15);--dsd-hover:rgba(255,255,255,.05);--dsd-text:#f3f4f6;--dsd-sec:#9ca3af;--dsd-muted:#6b7280;--dsd-ok:#10b981;--dsd-warn:#f59e0b;--dsd-danger:#ef4444;color-scheme:dark;min-height:100%;background:var(--dsd-bg);color:var(--dsd-text);font:400 14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;overflow-y:auto;}",
@@ -216,6 +295,7 @@ window.__ModuleLoader__.load({
           if (!res.ok || data.ok === false) {
             throw new Error(data.error || data.message || ("HTTP " + res.status));
           }
+          markSessionHidden([sessionId]);
           return refreshHostSessions().then(function () {
             notifyHost("已彻底删除会话「" + (title || sessionId) + "」（释放 " + formatBytes(data.freedBytes) + "）", true);
             emitRefresh();
@@ -236,6 +316,9 @@ window.__ModuleLoader__.load({
         return res.json().then(function (data) {
           if (!res.ok) {
             throw new Error(data.error || ("HTTP " + res.status));
+          }
+          if (Array.isArray(data.deletedSessionIds) && data.deletedSessionIds.length > 0) {
+            markSessionHidden(data.deletedSessionIds);
           }
           return refreshHostSessions().then(function () {
             var text = "已清空 " + data.deletedCount + " 个已归档会话（释放 " + formatBytes(data.freedBytes) + "）";
@@ -598,6 +681,15 @@ window.__ModuleLoader__.load({
 
     function apply(ctx) {
       hostContext = ctx;
+      loadHiddenSessionIds();
+      syncHiddenRowsStyle();
+      if (typeof ctx.effect === "function") {
+        ctx.effect(function () {
+          return function () {
+            removeHiddenRowsStyle();
+          };
+        }, "dsh-session-deleter:hidden-rows-style");
+      }
       var slots = ctx.get("slots");
       if (!slots) return;
 
@@ -709,6 +801,7 @@ window.__ModuleLoader__.load({
     exports.CleanupWorkbench = CleanupWorkbench;
     exports.executeDeleteSingle = executeDeleteSingle;
     exports.executeDeleteArchived = executeDeleteArchived;
+    exports.getHiddenSessionIds = getHiddenSessionIds;
     exports.inject = inject;
     exports.apply = apply;
     return module.exports;

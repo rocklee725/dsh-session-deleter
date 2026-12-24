@@ -55,6 +55,7 @@ export interface DeleteSessionResult {
 export interface DeleteArchivedResult {
   ok: boolean;
   deletedCount: number;
+  deletedSessionIds: string[];
   failedCount: number;
   freedBytes: number;
   failed: Array<{ sessionId: string; message: string }>;
@@ -493,6 +494,7 @@ export class DshSessionManager {
     const targets = sessions.filter((s) => s.archived);
 
     let deletedCount = 0;
+    const deletedSessionIds: string[] = [];
     let freedBytes = 0;
     const failed: Array<{ sessionId: string; message: string }> = [];
 
@@ -500,6 +502,7 @@ export class DshSessionManager {
       try {
         const res = await this.deleteSession(item.sessionId, { skipHostArchive: true });
         deletedCount += 1;
+        deletedSessionIds.push(item.sessionId);
         freedBytes += res.freedBytes;
       } catch (err) {
         failed.push({
@@ -512,6 +515,7 @@ export class DshSessionManager {
     return {
       ok: failed.length === 0,
       deletedCount,
+      deletedSessionIds,
       failedCount: failed.length,
       freedBytes,
       failed,

@@ -44,6 +44,7 @@ export interface DeleteSessionResult {
 export interface DeleteArchivedResult {
     ok: boolean;
     deletedCount: number;
+    deletedSessionIds: string[];
     failedCount: number;
     freedBytes: number;
     failed: Array<{

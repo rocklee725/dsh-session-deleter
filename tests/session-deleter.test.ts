@@ -239,6 +239,7 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
 
     expect(res.ok).toBe(true);
     expect(res.deletedCount).toBe(2);
+    expect(res.deletedSessionIds.sort()).toEqual(['session-arch-1', 'session-arch-2']);
     expect(res.failedCount).toBe(0);
     expect(res.freedBytes).toBeGreaterThan(1400);
     expect(fs.existsSync(arch1.sessionDir)).toBe(false);
@@ -372,6 +373,16 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
       },
     };
 
+    const styleEls = new Map<string, { id: string; textContent: string; parentNode?: any }>();
+    const mockHead = {
+      appendChild: (el: { id: string; textContent: string; parentNode?: any }) => {
+        el.parentNode = mockHead;
+        styleEls.set(el.id, el);
+      },
+      removeChild: (el: { id: string }) => {
+        styleEls.delete(el.id);
+      },
+    };
     const sandbox = {
       window: {
         __ModuleLoader__: {
@@ -381,9 +392,9 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
         },
       },
       document: {
-        getElementById: () => null,
+        getElementById: (id: string) => styleEls.get(id) ?? null,
         createElement: () => ({ id: '', textContent: '' }),
-        head: { appendChild: () => {} },
+        head: mockHead,
       },
       fetch: async (url: string) => {
         if (url.endsWith('/api/sessions/delete')) {
@@ -399,7 +410,13 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
           return {
             ok: true,
             status: 200,
-            json: async () => ({ ok: true, deletedCount: 2, failedCount: 0, freedBytes: 2048 }),
+            json: async () => ({
+              ok: true,
+              deletedCount: 2,
+              deletedSessionIds: ['session-x', 'session-y'],
+              failedCount: 0,
+              freedBytes: 2048,
+            }),
           };
         }
         return { ok: true, status: 200, json: async () => ({}) };
@@ -459,6 +476,8 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
       'fetch:delete',
       'sessions.refresh',
     ]);
+    const hiddenStyle = styleEls.get('dsh-session-deleter-hidden-rows');
+    expect(hiddenStyle?.textContent).toContain('[data-row-key="session:session-abc"]{display:none!important;}');
 
     callOrder.length = 0;
     await mod.executeDeleteArchived();
@@ -466,6 +485,9 @@ describe('dsh-session-deleter 独立插件验收测试', () => {
       'fetch:delete-archived',
       'sessions.refresh',
     ]);
+    expect(hiddenStyle?.textContent).toContain('[data-row-key="session:session-x"]{display:none!important;}');
+    expect(hiddenStyle?.textContent).toContain('[data-row-key="session:session-y"]{display:none!important;}');
+    expect(mod.getHiddenSessionIds().sort()).toEqual(['session-abc', 'session-x', 'session-y']);
   });
 
   it('7. package.json、cordis.patch.yml 与 index.json 严格符合 DSH 官方规范', () => {
