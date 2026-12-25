@@ -51,12 +51,12 @@
       },
       "versions": [
         {
-          "version": "0.1.3",
-          "publishTimestamp": 1798073403,
+          "version": "0.2.0",
+          "publishTimestamp": 1798187874,
           "source": {
             "type": "git",
             "url": "https://github.com/rocklee725/dsh-session-deleter",
-            "commit": "7a49020d96446194ae0c8d87407a4695954a2cdb"
+            "commit": "cc931bdc926483d8499b2811ef336c0be224964b"
           },
           "engines": {
             "dsh": ">=0.2.1-rc.1"
