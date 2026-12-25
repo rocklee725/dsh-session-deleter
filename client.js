@@ -18,8 +18,19 @@ window.__ModuleLoader__.load({
     var useEffect = React.useEffect;
     var useCallback = React.useCallback;
 
-    var API_BASE = "http://127.0.0.1:4319";
+    var PLUGIN_ID = "dsh-session-deleter";
+    var API_BASE = "/api/dsh-session-deleter";
+    var CLIENT_HEADER = "X-DSH-Plugin-Client";
+    var EVO_COPY_NOTE = "注意：仅删除 DSH 会话目录与缓存，Evo 轨迹库中的历史副本不会一并删除。";
     var STYLE_ID = "dsh-session-deleter-styles";
+
+    function apiFetch(path, init) {
+      var opts = init ? Object.assign({}, init) : {};
+      var headers = Object.assign({}, opts.headers || {});
+      headers[CLIENT_HEADER] = PLUGIN_ID;
+      opts.headers = headers;
+      return fetch(API_BASE + path, opts);
+    }
     var HIDDEN_STYLE_ID = "dsh-session-deleter-hidden-rows";
     var HIDDEN_STORAGE_KEY = "dsh-session-deleter:hidden-ids";
     var hiddenSessionIds = {};
@@ -268,11 +279,25 @@ window.__ModuleLoader__.load({
     }
 
     function requestDeleteArchived(count, sizeBytes) {
-      emitConfirm({
-        kind: "archived",
-        count: count || 0,
-        sizeBytes: sizeBytes || 0,
-      });
+      apiFetch("/sessions/delete-archived/preview", { method: "POST" })
+        .then(function (res) {
+          return res.json().then(function (data) {
+            if (!res.ok || data.ok === false) {
+              throw new Error(data.error || data.message || ("HTTP " + res.status));
+            }
+            emitConfirm({
+              kind: "archived",
+              count: typeof data.count === "number" ? data.count : (count || 0),
+              sizeBytes: typeof data.totalBytes === "number" ? data.totalBytes : (sizeBytes || 0),
+              confirmToken: data.confirmToken || "",
+              expiresAt: data.expiresAt || 0,
+              sessionIds: Array.isArray(data.sessionIds) ? data.sessionIds : [],
+            });
+          });
+        })
+        .catch(function (err) {
+          notifyHost("生成批量删除预览失败：" + (err && err.message ? err.message : String(err)), false);
+        });
     }
 
     function notifyHost(text, success) {
@@ -298,7 +323,7 @@ window.__ModuleLoader__.load({
       } catch (_err) {}
 
       return archivePromise.then(function () {
-        return fetch(API_BASE + "/api/sessions/delete", {
+        return apiFetch("/sessions/delete", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ sessionId: sessionId }),
@@ -322,13 +347,29 @@ window.__ModuleLoader__.load({
       });
     }
 
-    function executeDeleteArchived() {
-      return fetch(API_BASE + "/api/sessions/delete-archived", {
-        method: "POST",
+    function executeDeleteArchived(confirmToken) {
+      var tokenPromise = confirmToken
+        ? Promise.resolve(confirmToken)
+        : apiFetch("/sessions/delete-archived/preview", { method: "POST" })
+            .then(function (res) {
+              return res.json().then(function (preview) {
+                if (!res.ok || preview.ok === false || !preview.confirmToken) {
+                  throw new Error(preview.error || preview.message || ("HTTP " + res.status));
+                }
+                return preview.confirmToken;
+              });
+            });
+
+      return tokenPromise.then(function (token) {
+        return apiFetch("/sessions/delete-archived", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirmToken: token }),
+        });
       }).then(function (res) {
         return res.json().then(function (data) {
-          if (!res.ok) {
-            throw new Error(data.error || ("HTTP " + res.status));
+          if (!res.ok || data.ok === false) {
+            throw new Error(data.error || data.message || ("HTTP " + res.status));
           }
           if (Array.isArray(data.deletedSessionIds) && data.deletedSessionIds.length > 0) {
             markSessionHidden(data.deletedSessionIds);
@@ -412,7 +453,7 @@ window.__ModuleLoader__.load({
         setErrText("");
         var task = req.kind === "single"
           ? executeDeleteSingle(req.sessionId, req.title)
-          : executeDeleteArchived();
+          : executeDeleteArchived(req.confirmToken);
 
         task.then(function () {
           setBusy(false);
@@ -450,7 +491,7 @@ window.__ModuleLoader__.load({
           h(
             "div",
             { className: "dsd-modal-warn" },
-            "此操作会直接删除本地聊天记录与缓存文件，删除后无法恢复。"
+            "此操作会直接删除本地聊天记录与缓存文件，删除后无法恢复。" + EVO_COPY_NOTE
           ),
           errText ? h("div", { className: "dsd-banner bad", style: { marginBottom: "12px" } }, errText) : null,
           h(
@@ -491,7 +532,7 @@ window.__ModuleLoader__.load({
       var loadSessions = useCallback(function () {
         setLoading(true);
         setErrText("");
-        fetch(API_BASE + "/api/sessions")
+        apiFetch("/sessions")
           .then(function (res) {
             if (!res.ok) throw new Error("HTTP " + res.status);
             return res.json();
@@ -501,7 +542,7 @@ window.__ModuleLoader__.load({
             setLoading(false);
           })
           .catch(function (err) {
-            setErrText("未连接到本地会话清理服务（" + API_BASE + "）：" + (err && err.message ? err.message : String(err)));
+            setErrText("未连接到同源会话清理接口（" + API_BASE + "）：" + (err && err.message ? err.message : String(err)));
             setLoading(false);
           });
       }, []);

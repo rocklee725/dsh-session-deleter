@@ -1,35 +1,128 @@
 /**
- * DSH 会话删除助手本地 HTTP 服务（仅绑定 127.0.0.1，零第三方依赖）
+ * DSH 会话删除助手 HTTP 服务与同源 webServer 代理注册（零第三方依赖）
+ * - 优先挂载到宿主 webServer 同源路径 /api/dsh-session-deleter/*（此时不再监听旧独立端口 4319）
+ * - 严格校验 loopback Host、Origin 同源、拒绝 Sec-Fetch-Site: cross-site、移除通配 CORS
+ * - 业务接口强制校验 X-DSH-Plugin-Client: dsh-session-deleter
+ * - 独立监听模式额外强制 Authorization: Bearer <token>（即使无 Origin 头也不可绕过）
  */
 
+import * as crypto from 'node:crypto';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { DshSessionManager } from './session-manager.js';
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
-};
+export const PLUGIN_ID = 'dsh-session-deleter';
+export const PLUGIN_VERSION = '0.2.0';
+export const ROUTE_PREFIX = '/api/dsh-session-deleter';
+export const CLIENT_HEADER = 'x-dsh-plugin-client';
 
 const MAX_BODY_BYTES = 64 * 1024;
+const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+
+export interface WebServerRoute {
+  kind: 'exact';
+  path: string;
+  handler: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> | void;
+}
+
+export interface WebServerLike {
+  register(route: WebServerRoute): (() => void) | void;
+}
+
+function getHeaderString(req: http.IncomingMessage, name: string): string {
+  const val = req.headers[name.toLowerCase()];
+  if (typeof val === 'string') return val.trim();
+  if (Array.isArray(val) && typeof val[0] === 'string') return val[0].trim();
+  return '';
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+export type RequestCheckResult =
+  | { ok: true }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+    };
+
+export function validateIncomingRequest(
+  req: http.IncomingMessage,
+  opts: {
+    requireClientHeader: boolean;
+    bearerToken?: string;
+  }
+): { ok: true } | { ok: false; status: number; error: string } {
+  const host = getHeaderString(req, 'host');
+  if (!host || !LOOPBACK_HOST_RE.test(host)) {
+    return { ok: false, status: 403, error: 'Forbidden: 非本机 loopback Host' };
+  }
+
+  const secFetchSite = getHeaderString(req, 'sec-fetch-site').toLowerCase();
+  if (secFetchSite === 'cross-site') {
+    return { ok: false, status: 403, error: 'Forbidden: 拒绝跨站请求 (Sec-Fetch-Site: cross-site)' };
+  }
+
+  const origin = getHeaderString(req, 'origin');
+  if (origin) {
+    let originHost = '';
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      return { ok: false, status: 403, error: 'Forbidden: 非法的 Origin 请求头' };
+    }
+    if (originHost.toLowerCase() !== host.toLowerCase()) {
+      return { ok: false, status: 403, error: 'Forbidden: Origin 与 Host 不同源' };
+    }
+  }
+
+  if (opts.bearerToken) {
+    const auth = getHeaderString(req, 'authorization');
+    const expected = `Bearer ${opts.bearerToken}`;
+    if (!auth || !timingSafeEqualStr(auth, expected)) {
+      return { ok: false, status: 401, error: 'Unauthorized: 缺少或无效的 Bearer Token' };
+    }
+  }
+
+  if (opts.requireClientHeader) {
+    const clientId = getHeaderString(req, CLIENT_HEADER);
+    if (clientId !== PLUGIN_ID) {
+      return { ok: false, status: 403, error: `Forbidden: 缺少有效的 ${CLIENT_HEADER} 请求头` };
+    }
+  }
+
+  return { ok: true };
+}
 
 export class SessionDeleterServer {
   private readonly manager: DshSessionManager;
+  private readonly authToken: string;
   private server?: http.Server;
   private retryTimer?: ReturnType<typeof setTimeout>;
   private stopped = false;
 
-  constructor(manager: DshSessionManager) {
+  constructor(manager: DshSessionManager, opts: { authToken?: string } = {}) {
     this.manager = manager;
+    const supplied = typeof opts.authToken === 'string' ? opts.authToken.trim() : '';
+    this.authToken = supplied || crypto.randomBytes(32).toString('hex');
+  }
+
+  getAuthToken(): string {
+    return this.authToken;
   }
 
   private sendJson(res: http.ServerResponse, status: number, body: unknown): void {
     const payload = JSON.stringify(body);
     res.writeHead(status, {
-      ...CORS_HEADERS,
       'Content-Type': 'application/json; charset=utf-8',
       'Content-Length': Buffer.byteLength(payload),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
     });
     res.end(payload);
   }
@@ -68,72 +161,174 @@ export class SessionDeleterServer {
     });
   }
 
+  private async dispatch(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    subPath: string,
+    mode: 'webserver' | 'standalone'
+  ): Promise<void> {
+    const method = (req.method ?? 'GET').toUpperCase();
+    const isHealth = method === 'GET' && subPath === '/health';
+    const check = validateIncomingRequest(req, {
+      requireClientHeader: !isHealth,
+      bearerToken: mode === 'standalone' && !isHealth ? this.authToken : undefined,
+    });
+    if (!check.ok) {
+      this.sendJson(res, check.status, { ok: false, error: check.error });
+      return;
+    }
+
+    if (isHealth) {
+      this.sendJson(res, 200, {
+        ok: true,
+        plugin: PLUGIN_ID,
+        version: PLUGIN_VERSION,
+        mode,
+        authRequired: mode === 'standalone',
+      });
+      return;
+    }
+
+    if (method === 'GET' && subPath === '/sessions') {
+      try {
+        this.sendJson(res, 200, this.manager.listSessions());
+      } catch (err) {
+        this.sendJson(res, 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/sessions/delete') {
+      try {
+        const body = await this.readJsonBody(req);
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+        if (!sessionId.trim()) {
+          this.sendJson(res, 400, { ok: false, error: '缺少有效的 sessionId' });
+          return;
+        }
+        const result = await this.manager.deleteSession(sessionId);
+        this.sendJson(res, result.ok ? 200 : 409, result);
+      } catch (err) {
+        this.sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/sessions/delete-orphan') {
+      try {
+        const body = await this.readJsonBody(req);
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+        if (!sessionId.trim()) {
+          this.sendJson(res, 400, { ok: false, error: '缺少有效的 sessionId' });
+          return;
+        }
+        const result = await this.manager.deleteOrphanSession(sessionId);
+        this.sendJson(res, result.ok ? 200 : 409, result);
+      } catch (err) {
+        this.sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/sessions/delete-archived/preview') {
+      try {
+        const preview = this.manager.previewArchivedDeletion();
+        this.sendJson(res, 200, preview);
+      } catch (err) {
+        this.sendJson(res, 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/sessions/delete-archived') {
+      try {
+        const body = await this.readJsonBody(req);
+        const confirmToken = typeof body.confirmToken === 'string' ? body.confirmToken : '';
+        const result = await this.manager.deleteArchivedSessions(confirmToken);
+        const status = result.ok
+          ? 200
+          : result.code === 'CONFIRM_TOKEN_REQUIRED'
+            ? 400
+            : 409;
+        this.sendJson(res, status, result);
+      } catch (err) {
+        this.sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    this.sendJson(res, 404, { ok: false, error: 'Not Found' });
+  }
+
+  /**
+   * 挂载到 DSH 宿主同源 webServer，返回统一卸载函数。
+   */
+  registerOnWebServer(web: WebServerLike): () => void {
+    const routes: Array<{ subPath: string }> = [
+      { subPath: '/health' },
+      { subPath: '/sessions' },
+      { subPath: '/sessions/delete' },
+      { subPath: '/sessions/delete-orphan' },
+      { subPath: '/sessions/delete-archived/preview' },
+      { subPath: '/sessions/delete-archived' },
+    ];
+    const disposers: Array<() => void> = [];
+    for (const r of routes) {
+      const dispose = web.register({
+        kind: 'exact',
+        path: `${ROUTE_PREFIX}${r.subPath}`,
+        handler: (req, res) => this.dispatch(req, res, r.subPath, 'webserver'),
+      });
+      if (typeof dispose === 'function') {
+        disposers.push(dispose);
+      }
+    }
+    return () => {
+      while (disposers.length > 0) {
+        const fn = disposers.pop();
+        try {
+          fn?.();
+        } catch {
+          // 忽略路由卸载异常
+        }
+      }
+    };
+  }
+
   private createHttpServer(): http.Server {
     return http.createServer((req, res) => {
-      const method = req.method ?? 'GET';
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-
-      if (method === 'OPTIONS') {
-        res.writeHead(204, CORS_HEADERS);
-        res.end();
+      let subPath = '';
+      if (url.pathname.startsWith(`${ROUTE_PREFIX}/`)) {
+        subPath = url.pathname.slice(ROUTE_PREFIX.length);
+      } else if (url.pathname.startsWith('/api/')) {
+        subPath = url.pathname.slice('/api'.length);
+      }
+      if (!subPath) {
+        this.sendJson(res, 404, { ok: false, error: 'Not Found' });
         return;
       }
-
-      if (method === 'GET' && url.pathname === '/api/health') {
-        this.sendJson(res, 200, {
-          ok: true,
-          plugin: 'dsh-session-deleter',
-          version: '0.1.3',
+      this.dispatch(req, res, subPath, 'standalone').catch((err) => {
+        this.sendJson(res, 500, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
         });
-        return;
-      }
-
-      if (method === 'GET' && url.pathname === '/api/sessions') {
-        try {
-          this.sendJson(res, 200, this.manager.listSessions());
-        } catch (err) {
-          this.sendJson(res, 500, {
-            ok: false,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-        return;
-      }
-
-      if (method === 'POST' && url.pathname === '/api/sessions/delete') {
-        this.readJsonBody(req)
-          .then(async (body) => {
-            const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
-            if (!sessionId.trim()) {
-              this.sendJson(res, 400, { ok: false, error: '缺少有效的 sessionId' });
-              return;
-            }
-            const result = await this.manager.deleteSession(sessionId);
-            this.sendJson(res, 200, result);
-          })
-          .catch((err) => {
-            this.sendJson(res, 400, {
-              ok: false,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          });
-        return;
-      }
-
-      if (method === 'POST' && url.pathname === '/api/sessions/delete-archived') {
-        this.manager
-          .deleteArchivedSessions()
-          .then((result) => this.sendJson(res, 200, result))
-          .catch((err) => {
-            this.sendJson(res, 500, {
-              ok: false,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          });
-        return;
-      }
-
-      this.sendJson(res, 404, { ok: false, error: 'Not Found' });
+      });
     });
   }
 
@@ -177,11 +372,15 @@ export class SessionDeleterServer {
   async start(
     port = 4319,
     opts: { takeoverRetryMs?: number } = {}
-  ): Promise<{ url: string; port: number }> {
+  ): Promise<{ url: string; port: number; authToken: string }> {
     this.stopped = false;
     if (this.server) {
       const addr = this.server.address() as AddressInfo;
-      return { url: `http://127.0.0.1:${addr.port}`, port: addr.port };
+      return {
+        url: `http://127.0.0.1:${addr.port}`,
+        port: addr.port,
+        authToken: this.authToken,
+      };
     }
 
     const server = this.createHttpServer();
@@ -195,7 +394,7 @@ export class SessionDeleterServer {
       if (code === 'EADDRINUSE' && port !== 0) {
         const retryMs = opts.takeoverRetryMs ?? 5000;
         this.scheduleTakeoverRetry(port, retryMs);
-        return { url: `http://127.0.0.1:${port}`, port };
+        return { url: `http://127.0.0.1:${port}`, port, authToken: this.authToken };
       }
       throw err;
     }
@@ -203,7 +402,11 @@ export class SessionDeleterServer {
     this.clearRetryTimer();
     this.server = server;
     const addr = server.address() as AddressInfo;
-    return { url: `http://127.0.0.1:${addr.port}`, port: addr.port };
+    return {
+      url: `http://127.0.0.1:${addr.port}`,
+      port: addr.port,
+      authToken: this.authToken,
+    };
   }
 
   async stop(): Promise<void> {
