@@ -9,6 +9,7 @@ import { CLIENT_HEADER, PLUGIN_ID, PLUGIN_VERSION, ROUTE_PREFIX, SessionDeleterS
 export declare const name = "dsh-session-deleter";
 export interface SessionDeleterPluginConfig {
     autoStart?: boolean;
+    standalone?: boolean;
     port?: number;
     dshHome?: string;
     authToken?: string;

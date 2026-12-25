@@ -34,6 +34,7 @@ export const name = PLUGIN_ID;
 
 export interface SessionDeleterPluginConfig {
   autoStart?: boolean;
+  standalone?: boolean;
   port?: number;
   dshHome?: string;
   authToken?: string;
@@ -96,10 +97,43 @@ export function apply(
     }
 
     let webDispose: (() => void) | undefined;
+    let injectedWebDispose: (() => void) | undefined;
+    const mountWeb = (ws: WebServerLike): (() => void) => {
+      void server.stop();
+      const off = server.registerOnWebServer(ws);
+      return () => {
+        try {
+          off();
+        } catch {
+          // 忽略路由卸载异常
+        }
+      };
+    };
+
     const webServer = getWebServer(ctx);
     if (webServer) {
       // 宿主同源代理已就绪：绝不绑定旧独立端口 4319，防止绕过同源鉴权
-      webDispose = server.registerOnWebServer(webServer);
+      webDispose = mountWeb(webServer);
+    } else if (typeof ctx.inject === 'function') {
+      // 兼容 DSH 桌面端延迟就绪的 webServer；仅显式 standalone: true 时才监听旧端口
+      const d = ctx.inject(['webServer'], (wctx) => {
+        const svc = getWebServer(wctx);
+        if (!svc) return;
+        if (typeof wctx.effect === 'function') {
+          return wctx.effect(() => mountWeb(svc), 'dsh-session-deleter:webServer');
+        }
+        return mountWeb(svc);
+      });
+      if (typeof d === 'function') injectedWebDispose = d as () => void;
+
+      if (config.standalone === true && config.autoStart !== false) {
+        server.start(config.port ?? 4319).catch((err) => {
+          console.warn(
+            '[dsh-session-deleter] 本地清理服务独立模式启动失败:',
+            err instanceof Error ? err.message : err
+          );
+        });
+      }
     } else if (config.autoStart !== false) {
       server.start(config.port ?? 4319).catch((err) => {
         console.warn(
@@ -113,6 +147,13 @@ export function apply(
       if (injectedRegDispose) {
         try {
           injectedRegDispose();
+        } catch {
+          // 忽略可选注入卸载异常
+        }
+      }
+      if (injectedWebDispose) {
+        try {
+          injectedWebDispose();
         } catch {
           // 忽略可选注入卸载异常
         }

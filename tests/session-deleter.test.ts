@@ -480,6 +480,46 @@ describe('dsh-session-deleter 0.2.0 安全与验收测试', () => {
 
     await cleanups[0]!();
     expect(disposedCount).toBe(routes.length);
+
+    // 延迟 ctx.inject(['webServer']) 挂载且不绑定旧端口
+    const delayedRoutes: WebServerRoute[] = [];
+    let delayedDisposed = 0;
+    const delayedCleanups: Array<() => void | Promise<void>> = [];
+    apply(
+      {
+        get: () => undefined,
+        inject: (deps, cb) => {
+          if (deps[0] === 'webServer') {
+            return cb({
+              get: (k) =>
+                k === 'webServer'
+                  ? {
+                      register: (r: WebServerRoute) => {
+                        delayedRoutes.push(r);
+                        return () => {
+                          delayedDisposed += 1;
+                        };
+                      },
+                    }
+                  : undefined,
+              effect: (fn) => {
+                const d = fn();
+                if (typeof d === 'function') delayedCleanups.push(d);
+              },
+            });
+          }
+          return () => {};
+        },
+        effect: (cb) => {
+          const d = cb();
+          if (typeof d === 'function') delayedCleanups.push(d);
+        },
+      },
+      { autoStart: true, port: 43198, dshHome }
+    );
+    expect(delayedRoutes.some((r) => r.path === `${ROUTE_PREFIX}/sessions`)).toBe(true);
+    for (const fn of delayedCleanups) await fn();
+    expect(delayedDisposed).toBe(delayedRoutes.length);
   });
 
   it('6. client.js 走同源 /api/dsh-session-deleter/* + 客户端头 + 两步预览确认', async () => {
